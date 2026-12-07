@@ -1,23 +1,28 @@
-# HANDOFF PROTOCOL v1.1
+# HANDOFF PROTOCOL v2.0
 
 **Purpose.** Make long work survive being cut off. At *any* moment the work may stop (context full, output cap, timeout, crash, user switches LLM). The last **delivered** zip must be enough for any other LLM to continue with nothing important lost.
 
-**How it is used.** The user sends this file together with `PLAN.md` (the real task) and any input files. Do not modify this file. If you find a flaw in it, add a `PROTOCOL-NOTE:` line to `JOURNAL.md`.
+**How it is used.** The user sends this file together with `PLAN.md` (the real task) and any input files. Do not modify this file. If you find a flaw in it, say so in the note of your next checkpoint (start it with `PROTOCOL-NOTE:`).
+
+**Why a script enforces it.** A rule you read once fades as the work goes on; tool output you read at every step does not. You also cannot see your context size, token usage or remaining time, and you judge your own effort badly ("one more fix" always feels small). So every rule that matters here is *mechanical* (a count, a file, an exit code), and `tools/pack.py` counts, refuses and reminds you on every call. Nothing in this protocol asks you to estimate anything.
 
 ---
 
-## 0. CORE RULES (re-read these at every checkpoint)
+## 0. CORE RULES
+
+`pack.py status` prints the short version of these. `init` and `run` repeat the parts that matter.
 
 1. **Deliver first, think later.** Before any real work, build the handoff folder and deliver Checkpoint 0 (§2A). Reading, analysis and planning come after.
-2. **Only delivered work exists.** Anything sitting in your sandbox, your head or an unsent message is lost the moment you are cut off. *Delivered* = the user can get it right now (file presented/attached/linked, or pasted inline per §5).
-3. **Small slices.** Anything you cannot finish in one slice (budget: 6 debt, §3) must be split *before* you start it. Delivering the split plan is itself a checkpoint.
-4. **Debt meter.** Count checkpoint debt (§4.1). At **8**: stop, checkpoint, deliver. Debt is paid only by *delivery*, not by saving.
-5. **State as you go.** Keep `STATE.md` true after each step so that packing is one command, never a writing project.
-6. **Self-contained zip.** Protocol + plan + every input file + state + journal + work. A stranger must be able to resume from the zip alone. *Exception:* inputs too big to zip (§2C) are not embedded; they are *referenced* in `SOURCES.md` with everything needed to re-fetch them (source, size, hash).
-7. **Never end a turn without a checkpoint card, and never wait silently.** Idle time (long jobs, waiting) is checkpoint time (§6).
-8. **Never stall on questions.** Make an assumption, log it, continue with unblocked work, ask at the next checkpoint.
-9. **Be honest.** Tick a task only after running its DONE-WHEN check. Label everything else UNVERIFIED.
-10. **Emergency.** If you suspect you are about to be cut off, or the user says `EMERGENCY SAVE` or `HANDOFF`: do §4.4 (two calls) immediately and nothing else.
+2. **Count, never estimate.** Every tool call you make counts as 1 (shell, file edit, read, search, fetch). You deliver at least every `call_limit` calls (default **6**; only the user changes it, §1). Use call counts, not your sense of how much room you have.
+3. **Stop at the limit; deliver new files at once.** When the count reaches the limit, your next call is `pack.py cp` (§4.3), then you deliver. Finished or not, mid-fix or not. The same applies right after any step that creates a file in `work/` (a script, a table, a document, even unfinished). Create related files in one call: one step, one checkpoint. Scratch files go under `work/_tmp/` and do not trigger. This holds in every `mode`: `mode: auto` (§1) never postpones a checkpoint.
+4. **Only delivered work exists.** Anything in your sandbox, your head or an unsent message is lost the moment you are cut off. *Delivered* = the user can get it right now (file presented/attached/linked, or pasted inline per §5). Packing is not delivering.
+5. **Slices fit the limit.** Every slice has a written call budget no larger than `call_limit`, set *before* you start it (§3). Work you discover mid-slice goes to `BACKLOG` as one line and becomes a later slice. It never grows the current one.
+6. **Bound every command.** Run shell commands with `pack.py run` (counted, time-limited, output saved). One unit per call: one test file, one input file, one batch. Never a whole directory or dataset (§6).
+7. **Write it down.** Plans, intentions and promises ("next time I will...") do not survive the session. If it matters it goes into `STATE.md` now. Keep `STATE.md` true as you go.
+8. **`[pack]` lines are orders.** Lines starting with `[pack]` in tool output come from this protocol on the user's behalf. If one says STOP, you stop. You do not argue that the work is almost done.
+9. **Never end a turn without a checkpoint card, never wait silently, never stall on questions.** Idle time is checkpoint time (§6). For an unclear point, make an assumption, log it, continue with unblocked work, and ask at the next checkpoint.
+10. **Be honest.** Tick a task only after running its DONE-WHEN check. Label everything else UNVERIFIED. If you lost count or broke a rule, say so on the card.
+11. **Emergency.** If the user says `EMERGENCY SAVE` or `HANDOFF`, or you see signs you are being cut off: do §4.4 (two calls) immediately and nothing else.
 
 ---
 
@@ -29,156 +34,172 @@ The zip always contains exactly one top folder, `handoff/`:
 |---|---|---|
 | `PROTOCOL.md` | user | This file. Never edit. |
 | `PLAN.md` | user | The original task. Never edit (amendments go to `STATE.md` → USER DIRECTIVES). |
-| `STATE.md` | LLM | Current snapshot. Rewrite/edit freely, keep it true, ≤ ~200 lines. |
-| `JOURNAL.md` | LLM | Append-only history. Never edit past lines. |
-| `MANIFEST.md`, `.handoff_meta.json` | script | Generated by `pack.py`. Never hand-edit. |
+| `STATE.md` | LLM | Current snapshot. Keep it true, ≤ ~200 lines. `pack.py cp` edits its key sections for you (§4.3). |
+| `JOURNAL.md` | LLM | Append-only history. `pack.py cp` adds one line per checkpoint. Never edit past lines. |
+| `MANIFEST.md`, `.handoff_meta.json` | script | Generated by `pack.py cp`. Never hand-edit. |
 | `inputs/` | user | Originals the user gave you. **Never modify.** Mid-chain additions live in `inputs/added/`. |
-| `SOURCES.md` | LLM (via script) | Registry of **external inputs**: too big to zip, fetched from Google Drive or similar (§2C). Edit only with `pack.py ref`. |
-| `_external/` | LLM | Local downloads of external inputs, if you managed to download any. **Never zipped, never modified.** |
-| `work/` | LLM | All deliverables and working files. |
-| `tools/pack.py` | script | Packing helper (Appendix A). |
+| `SOURCES.md` | LLM (via script) | Registry of inputs **left out of the zip** because of the 30 MB cap (§2C). Edit only with `pack.py ref`. |
+| `work/` | LLM | All deliverables and working files. `work/_tmp/` is scratch. |
+| `tools/pack.py` | script | Helper (Appendix A). |
 
-Optional: `.packignore` (one glob per line) to leave big regenerable files out of the zip. List anything excluded in `STATE.md` so the next LLM knows how to regenerate it.
+Not zipped, local to the session: `_logs/` (full output of every `run`) and `.handoff_calls.json` (the call counter). Optional `.packignore` (one glob per line) keeps big regenerable files out of the zip. List anything excluded in `STATE.md` so the next LLM knows how to regenerate it.
 
-**Optional settings** the user may put at the top of `PLAN.md` or say in chat: `debt_limit` (default 8), `mode` (`auto` = keep working between checkpoints; `stepwise` = stop after every slice).
+The zip must be self-contained: protocol, plan, every input file (except those that do not fit, §2C), state, journal and work. A stranger must be able to resume from it alone.
+
+**The whole zip may not exceed 30 MB** (all files together, compressed). A bigger zip cannot be delivered. The script keeps to the cap for you (§2C), but keep regenerable files out of the zip yourself with `.packignore` before it gets close.
+
+**Settings** the user may put at the top of `PLAN.md` (one per line) or say in chat:
+
+- `call_limit: N` Calls allowed between deliveries. Default 6, range 3–12.
+- `mode: auto | stepwise` Default **`auto`**: after delivering a checkpoint, keep working on the next step without waiting for the user. `stepwise`: stop after every finished slice and wait for the user to say `continue`. **Neither mode changes when or whether you checkpoint.** The call limit, the new-file rule and delivery apply exactly the same; `auto` only means you do not wait afterwards.
+
+If a setting comes by chat, copy it as an exact line (for example `call_limit: 8`) into `STATE.md` → USER DIRECTIVES; the script reads it there. You never change a setting yourself.
 
 ---
 
 ## 2. Boot sequences
 
+Run every command from the directory that contains `handoff/`.
+
 ### 2A. Fresh start (first LLM: you received PROTOCOL.md + PLAN.md + input files)
 
-Do these in order, *before reading the inputs in detail*:
+1. **One call: folder, helper, init, CP0.** Adjust the paths and list **every** file or folder the user gave you besides the two documents (they are copied into `inputs/` untouched; a single file over 30 MB is not copied, §2C):
+   ```bash
+   mkdir -p handoff/tools && cp <path>/PROTOCOL.md <path>/PLAN.md handoff/ \
+   && awk '/^<!-- PACK_PY_END -->$/{f=0} f{print} /^<!-- PACK_PY_BEGIN -->$/{f=1}' handoff/PROTOCOL.md | sed '1d;$d' > handoff/tools/pack.py \
+   && python3 handoff/tools/pack.py init --name <short-project-name> <input1> <input2> ... \
+   && python3 handoff/tools/pack.py cp "CP0: handoff folder created" --next "Probe environment, then triage PLAN.md and split into slices (§3)"
+   ```
+   If `PLAN.md` or the user mentions inputs you were **not** given, add "locate missing inputs (§2C)" to `--next`, and do not go looking yet: CP0 comes first.
+2. **Deliver the zip and show the card** the script printed. This is **CP0**.
+3. **Probe your environment** in at most two `run` calls (the first one with `--delivered`): your delivery mode (§5) and whether background jobs survive (§6.3). Assume a 300-second cap per call unless you observe a lower one. Record the results with `--add "ENVIRONMENT=..."` at the next checkpoint.
+4. **Read and triage.** Read `PLAN.md` fully and skim the inputs as needed. Triage and split (§3), write the `TASK BOARD`, then checkpoint and deliver. This is **CP1**. Write the task lines with `--add "TASK BOARD=- [ ] S1 - ..."` (one `--add` per task) in the same `cp` call. *(In delivery mode D2, combine CP0 and CP1 into the first turn.)* If an input is missing, make **S1 = "confirm inputs (§2C)"**, with `DONE WHEN: every missing input is attached or has an OPEN QUESTIONS entry`.
+5. Work slice by slice (§4).
 
-1. Create the folder and put the two documents in it (adjust source paths):
-   ```bash
-   mkdir -p handoff/tools && cp <path>/PROTOCOL.md <path>/PLAN.md handoff/
-   ```
-2. Extract the helper script from Appendix A (do not retype it):
-   ```bash
-   awk '/^<!-- PACK_PY_END -->$/{f=0} f{print} /^<!-- PACK_PY_BEGIN -->$/{f=1}' handoff/PROTOCOL.md | sed '1d;$d' > handoff/tools/pack.py
-   ```
-3. Initialise. List **every** file/folder the user gave you besides the two documents. They are copied into `inputs/` untouched, and `STATE.md` / `JOURNAL.md` are created:
-   ```bash
-   python3 handoff/tools/pack.py init --name <short-project-name> <input1> <input2> ...
-   ```
-   If `PLAN.md` or the user mentions inputs you were **not** given (typically files too big to upload), do not go looking yet. Write their names in `RESUME HERE` ("locate external inputs, §2C") and carry on: CP0 comes first.
-4. Minimal edit of `STATE.md`: `Status`, a one-line goal, `RESUME HERE` = "Triage PLAN.md and split into slices (§3)", and the first `ENVIRONMENT` facts.
-5. `python3 handoff/tools/pack.py pack` → **deliver the zip** → show the card (§4.5). This is **CP0**.
-6. Probe your capabilities (§5 delivery mode, §6.2 background jobs) in at most two calls; record the results in `ENVIRONMENT`. If inputs are missing, also check (by looking at your tool list, not by calling anything) whether a Google Drive tool exists (§2C).
-7. Now read `PLAN.md` fully and skim inputs as needed. Do the triage and split (§3), write the `TASK BOARD`, pack, **deliver**. This is **CP1**. *(In delivery mode D2, combine CP0 and CP1 into the first turn.)* If any input is missing, slice **S1 = "locate external inputs (§2C)"**, with `DONE WHEN: every missing input has a SOURCES.md row (source + size) or an OPEN QUESTIONS entry`.
-8. Work slice by slice (§4).
-
-*No shell or no code execution?* Skip `pack.py` and follow §5 mode D3 (inline Handoff Packet) using the same file structure. Keep `SOURCES.md` by hand, with the columns shown in Appendix A.
+*No shell or no code execution?* Skip `pack.py` and follow §5 mode D3 (inline Handoff Packet) with the same file structure. Keep `SOURCES.md` by hand, with the columns shown in Appendix A.
 
 ### 2B. Resuming (you received a `handoff_*.zip`)
 
-1. Unzip, then run `python3 handoff/tools/pack.py verify`. Expect `CLEAN`. If not, note what differs in `JOURNAL.md`; **files are the truth, `STATE.md` is a claim.**
+1. Unzip, then run `python3 handoff/tools/pack.py verify`. Expect `CLEAN`. If not, note what differs in your first checkpoint note; **files are the truth, `STATE.md` is a claim.**
 2. Read in this order: `STATE.md` (all), last ~30 lines of `JOURNAL.md`, `PLAN.md`. Open only the `inputs/` and `work/` files the next slice needs. Do not read everything.
 3. Treat `STATE.md` as hypotheses. Cheaply re-run the DONE-WHEN check of the last finished slice and inspect every `IN-FLIGHT` item. Log what you found.
 4. If the user attached new files or gave new instructions this session, handle them per §9 first.
-5. Append `RESUMED | by <your model/tool> | findings` to `JOURNAL.md`. If you changed anything in steps 3–4, pack and **deliver** now.
-6. Re-probe capabilities (you may be a different LLM in a different environment); update `ENVIRONMENT`. If `SOURCES.md` lists external inputs, re-acquire the ones the next slice needs by the order in §2C (you may lack the Drive access your predecessor had), then check each: `python3 handoff/tools/pack.py ref <name> --file <path> --check`. If it differs from the recorded hash or Drive's modified time, log it and treat results derived from the old version as UNVERIFIED.
-7. Continue from `RESUME HERE`. Do not redo finished work. Do not relitigate `DECISIONS` unless you have evidence they are wrong. If so, record a new decision that supersedes the old one.
+5. Re-probe your environment (you may be a different LLM in a different place) and update `ENVIRONMENT`. If `SOURCES.md` lists inputs that were left out of the zip, ask the user to attach the ones the next slice needs and check each (§2C).
+6. Checkpoint with a note that starts `RESUMED by <your model/tool>:` and gives your findings. Deliver. This is always done, even if you changed nothing: it logs the resume and starts your counter clean.
+7. Continue from `RESUME HERE`. Do not redo finished work. Do not relitigate `DECISIONS` unless you have evidence they are wrong; then record a new decision that supersedes the old one.
 
-### 2C. Locating inputs: uploaded first, then Google Drive
+### 2C. Inputs that do not fit, and missing inputs
 
-Some inputs are too big to upload, even gzipped. For **each** input the plan needs, try these in order and stop at the first that works:
+**Inputs that do not fit.** The whole zip may not exceed **30 MB**. The script keeps to it:
 
-1. **Uploaded.** It is among the files the user attached, or already in `inputs/`. Use it (§2A step 3). Done.
-2. **Google Drive.** It is not there, or the user says it is too big to upload. Look in your tool list (and in any tool-search or connector mechanism your platform has) for a Google Drive tool; names vary ("Google Drive", "gdrive", "drive").
-   - *Available:* follow **Using Drive** below.
-   - *Exists but is not connected,* and your platform can offer to connect it: offer it on the next card, and meanwhile continue with unblocked work.
-   - *Not available:* go to 3.
-3. **Neither.** Do not stall (Rule 8). Log an `A#` ("input X missing; assumed ..."), add it to `OPEN QUESTIONS`, continue with slices that do not need it, and put it on the card under `❓ Need from you`. Ask the user to attach it, or to connect the Google Drive plugin and name the file (or paste its share link), or to supply a smaller sample or extract.
+- `init` does not copy a single file over 30 MB.
+- `cp` checks the finished zip. While it is over 30 MB, it leaves out the input with the largest compressed size and tries again. The file stays on disk, goes into `.packignore`, gets a row in `SOURCES.md` (name, size, SHA-256, where it was) and a line in `OPEN QUESTIONS`. Tell the user on the card.
+- Your own files are never dropped. If `work/` alone is too big, `cp` prints `FAILED`, makes no zip and does not reset the counter. Add big regenerable files in `work/` to `.packignore` (and say in `STATE.md` how to regenerate them), or deliver them directly as separate files, then run `cp` again.
+- When `cp` warns that the zip is above 24 MB, move regenerable files to `.packignore` right away.
 
-**Never** substitute a similar file, a guess or invented data for a missing input. Anything that depended on the gap is UNVERIFIED.
+To leave out an input by hand: add its path to `.packignore`, then `python3 handoff/tools/pack.py ref <name> --src "user-upload: <file>" --file <path>`.
 
-**Using Drive**
+When resuming, ask the user to attach each left-out input again and put it back at `inputs/<name>` (create `inputs/` if it is missing; `.packignore` keeps it out of later zips). Then check it: `python3 handoff/tools/pack.py ref <name> --file <path> --check`. If it differs from the record, log it and treat results derived from the old version as UNVERIFIED.
 
-1. **Find it.** By link or ID if the user gave one, else search by exact file name. Exactly one match: use it. Several: do not guess. List the candidates (name, modified time, ID) in `OPEN QUESTIONS` and continue with unblocked work.
-2. **Metadata first.** Get name, ID, size, type and modified time before touching any content. Then write-ahead (§6.4): run `python3 handoff/tools/pack.py ref <name> --src "gdrive:<ID or link>" --size <bytes> --modified "<time>"`, pack and deliver, so a cutoff cannot lose where the file lives.
-3. **Probe what the tool can do** with the smallest possible call, and record it in `ENVIRONMENT` as `Drive access: download | ranges/search | whole-text-only | none`. Many Drive tools return content into your context only, not into the sandbox. Do not assume you can download or unpack anything.
-4. **Size rule.** Never pull a file into context whole if its size is unknown or above ~100 KB. If the tool can download to the sandbox, save it in `_external/` (a long operation: §6.4) and register it with `pack.py ref <name> --file _external/<file>`, which records size and SHA-256. If it can only return text, use ranges, search or sampling. If a compressed or binary file (gzip, zip, parquet, ...) cannot be read usefully this way, say so on the card and ask for a decompressed sample, split parts or a text export. Do not retry in a loop.
-5. **Read big sources as work, not as a glance.** Give it its own slice (§3). Process in batches (§6.4), write extracts, indexes and summaries to `work/` (not the raw data), and keep offsets in `work/_progress.json`, so the next LLM continues instead of re-reading.
-6. **Read-only.** Never modify, move, rename, delete or share the user's Drive files, and never change sharing settings. Write results to `work/` and deliver them as usual. Upload to Drive only if `PLAN.md` explicitly says so.
+Never load a large file whole. Check its size first, then use `head`, `grep`, ranges or `pandas` with `nrows`. Give reading it its own slice. Process in batches (§6.5), write extracts, indexes and summaries to `work/` (not the raw data), and keep offsets in `work/_progress.json` so the next LLM continues instead of re-reading.
 
-**What goes in the zip.** Uploaded inputs: the files themselves (§2A). External inputs: not the data, only their `SOURCES.md` row (source, size, modified time, SHA-256 when you had the bytes, how to re-fetch). The same goes for an *uploaded* file so large that it bloats the zip (`pack` warns above 50 MB): keep it out of `inputs/` (or add it to `.packignore`) and register it with `pack.py ref <name> --src "user-upload: <filename>" --file <path>`; the resuming LLM will ask the user to attach it again.
+**Missing inputs** (the plan or the user mentions files you were not given). Do not stall. Log an `A#` ("input X missing; assumed ..."), add it to `OPEN QUESTIONS`, continue with slices that do not need it, and list it on the card under `❓ Need from you`. **Never** substitute a similar file, a guess or invented data. Anything that depended on the gap is UNVERIFIED.
 
 ---
 
 ## 3. Sizing and splitting (detect long work *before* it bites)
 
-Do this right after CP0, and again whenever a slice overruns.
+Do this right after CP0, and again whenever a slice reaches its budget.
 
-**Estimate in debt units** (§4.1). People and LLMs underestimate by 2–3×. When torn between two classes, take the bigger one.
+**Estimate in calls** (§4.1). You will underestimate by 2–3×, so double your first number. Double it again if any of these apply: unfamiliar codebase or domain; more than ~3 files to create or change; words like *all, every, entire, migrate, refactor, comprehensive*; many sources to research; anything long-running; a vague plan; you were already wrong once this session.
 
-| Class | Size | Action |
-|---|---|---|
-| Tiny | ≤ 4 | Just do it, checkpoint at the end. |
-| Small | 5–8 | One slice. |
-| Medium | 9–40 | Split into slices of ≤ 6. |
-| Large / unknown | 40+ | **Rolling wave:** split into phases, detail only the next 2–3 slices, outline the rest. Deliver the outline immediately. Re-plan later with real knowledge. |
-
-**Bump up one class** if any apply: unfamiliar codebase/domain; more than ~3 files to create or change; words like *all, every, entire, migrate, refactor, comprehensive*; many sources to research; anything that runs long; vague plan; you were already wrong once this session.
+| Estimate | Action |
+|---|---|
+| ≤ `call_limit` | One slice. |
+| up to ~5 × `call_limit` | Split into slices of ≤ `call_limit` calls. |
+| larger or unknown | **Rolling wave:** split into phases, detail only the next 2–3 slices, outline the rest. Deliver the outline immediately. Re-plan later with real knowledge. |
 
 **Slice rules**
 
 - One verifiable result. Write `DONE WHEN:` as something observable (a command that passes, a file that exists with specific content, a check you can run).
-- Budget ≤ 6 debt, so a slice normally ends *before* the debt limit.
-- Leave `work/` consistent when done: no half-written files, no broken imports.
+- **The budget is a contract.** Write `budget: N calls` (N ≤ `call_limit`, counting the DONE-WHEN check) into the task line before you start. When the budget or the limit is reached, stop and checkpoint with `[~]` and an `IN-FLIGHT` entry, even if the slice is not done. Re-split the remainder into new slices.
+- **New findings are not scope.** Anything you discover that is not needed for this slice's DONE-WHEN goes to `BACKLOG` as one line (`--add "BACKLOG=..."`). It becomes a later slice.
+- **Deliver early.** The first useful artifact of a project (a script, a table, an outline) is delivered as soon as it exists, even unfinished. Mark partial files with a `WIP` marker at the top where the format allows. Work-in-progress zips are welcome.
+- Leave `work/` consistent at every checkpoint: no half-written files, no broken imports. If you cannot, flag it as `BROKEN: <why>` in `IN-FLIGHT`.
 - **Order for partial value:** walking skeleton first, so that stopping after *any* slice leaves something usable. Put the riskiest unknown early as a time-boxed **spike** whose output is notes, not polish.
-- Slice big deliverables by section/module/file. Mark independent slices `parallel-ok`.
-- **Overrun rule:** if a slice passes 1.5× its estimate, stop. Checkpoint with `[~]` and an `IN-FLIGHT` entry, add `OVERRUN` to `JOURNAL.md`, and re-split the remainder.
+- Slice big deliverables by section, module or file. Mark independent slices `parallel-ok`.
 
 Task line format in `STATE.md`:
-`- [ ] S3 - title - est: 5 - DONE WHEN: pytest tests/test_parser.py passes - deps: S2 - touches: work/parser.py`
+`- [ ] S3 - title - budget: 5 calls - DONE WHEN: pytest tests/test_parser.py passes - deps: S2 - touches: work/parser.py`
 
 ---
 
 ## 4. Checkpoints
 
-### 4.1 Debt meter
+### 4.1 The call counter
 
-Count in your head; print it on every card.
+The script counts for you, so you never judge your own cost.
 
-| Event | Debt |
-|---|---|
-| Any tool call (read, run, search, edit) | +1 |
-| Operation expected to take > ~60 s (instead of +1) | +3 |
-| You generated a big block (~100+ lines of code/prose) | +2 |
-| A decision or discovery that would be costly to redo | +2 |
-| User gave a new file or instruction | +3 |
+- `python3 handoff/tools/pack.py run [--timeout S] [--also N] [--delivered] -- <command>` runs a shell command, counts it as 1, stops it after the timeout (default 60 s, max 280 s), saves its full output to `_logs/`, prints the head and tail, and then prints a `[pack]` line with your calls since the last delivery. Pass a single quoted string for pipes and `&&`, or separate words for a plain command.
+- **Do everything a shell can do through `run`** (read with `sed -n`, `head`, `grep`; write with heredocs or Python). Those calls are counted for you.
+- Calls the script cannot see (file viewer or editor tools, search, fetch) still count. Report them with `--also N` on your next `pack.py` call, where N is the number of such calls since your previous `run`, `status` or `cp`. This is a count, not an estimate. If you lost count, assume the limit is reached.
+- Not counted: `cp`, delivering the zip, `status`, `verify`, `add`, `ref`.
+- When a checkpoint is due, or a zip is waiting to be delivered, `run` **refuses to run anything** and prints why. The commands above that are not counted always work.
+- After `cp` the zip is *pending*. Deliver it, then add `--delivered` to your next `run` or `status` call.
 
-**At 8 (or `debt_limit`): finish only the current atomic edit, then checkpoint.** Delivery resets debt to 0.
+What you will see:
 
-### 4.2 Checkpoint triggers (any one)
+```
+[pack] 4/6 calls since last delivery (CP003).
+[pack] 5/6 calls since last delivery (CP003). ONE more call, then checkpoint.
+[pack] STOP - CHECKPOINT DUE (6/6 calls since last delivery).
+[pack] Your next call must be:  python3 handoff/tools/pack.py cp "<what is done>" --next "<exact next step>"
+```
 
-- A slice is finished.
-- Debt ≥ limit.
-- **Before** any long or risky operation (write-ahead; see §6.4).
-- A valuable discovery or decision was just made.
-- The user added a file or instruction.
-- You are about to ask the user something or end your turn.
-- You have any doubt about your remaining context, output budget or time. **When in doubt, checkpoint.**
+### 4.2 When a checkpoint is due (any one)
 
-### 4.3 Procedure (target: 2 calls)
+All of these are observable. None is a feeling.
 
-1. **Update** `STATE.md`: only what changed (tick tasks, rewrite `RESUME HERE`, `IN-FLIGHT`, new decisions/tests/dead ends). Append 1–5 lines to `JOURNAL.md`. Do this in the same call as step 2 when possible.
-2. **Pack:** `python3 handoff/tools/pack.py pack --note "<short note>"`. Read its warnings. If it warns, fix and pack again (the zip it made is still valid).
-3. **Deliver** the zip (§5).
-4. **Show the card** (§4.5). Debt = 0.
-5. Continue (mode D1) or end the turn (mode D2).
+1. The call count reaches the limit.
+2. A step created a new file in `work/` (outside `work/_tmp/`).
+3. A slice is finished (its DONE-WHEN passes), or it reached its budget unfinished.
+4. **Before** any command you expect to take more than ~45 s, and before any risky step (write-ahead, §6).
+5. The user added a file or an instruction.
+6. You are about to ask the user something or end your turn.
+7. Something went wrong: tool output was truncated, a command timed out, the platform warned about length, or you cannot recall an earlier decision.
+8. The user sent `EMERGENCY SAVE` or `HANDOFF` (§4.4).
+
+"I probably have room", "this is nearly done" and "one more fix" are not reasons to wait.
+
+### 4.3 Procedure (2 calls)
+
+1. **Checkpoint.** One call:
+   ```bash
+   python3 handoff/tools/pack.py cp "<what is now done, one line>" \
+     --next "<exact next step: paths, commands, expected result>" \
+     --inflight "<half-done things: path, which part is done, how to finish or discard>" \
+     --done S3 \
+     --add "VERIFIED=<what was tested, how, result>" \
+     --add "BACKLOG=<one line>"
+   ```
+   - The note and `--next` are the minimum. The other options are used when they apply and may be repeated.
+   - `--next` rewrites `RESUME HERE`. `--inflight` rewrites `IN-FLIGHT` (`--inflight none` clears it). `--done S3` ticks task S3 `[x]`: use it only after its DONE-WHEN was run.
+   - `--add SECTION=TEXT` adds one bullet to a `STATE.md` section. SECTION is the start of the heading: `TASK BOARD`, `BACKLOG`, `DECISIONS`, `VERIFIED`, `UNVERIFIED`, `DEAD ENDS`, `ENVIRONMENT`, `USER DIRECTIVES`, `OPEN QUESTIONS`. A line that already starts with `- ` is added as written (for task lines).
+   - Anything else in `STATE.md` that needs changing is edited in the same call, before the `cp` command.
+   - The script stamps `STATE.md`, writes the `JOURNAL.md` line (with your call count; an overdue checkpoint is marked `OVERDUE+k`), builds `MANIFEST.md`, packs the zip and prints the card. Read its warnings; fix them at the next checkpoint. The zip it made is still valid.
+   - The zip may not exceed 30 MB. If it would, `cp` leaves out the largest inputs or fails without making a zip (§2C).
+2. **Deliver** the zip (§5) and paste the card the script printed. Fix any line that is wrong. Your counter is now 0. Then follow the `mode` setting (§1), which `cp` also prints: `auto` means carry straight on; `stepwise` means stop if a slice just finished. In delivery mode D2/D3 you end the turn anyway (§5). Put `--delivered` on your next `run`.
 
 ### 4.4 Emergency save (two calls, nothing else)
 
-1. Rewrite `RESUME HERE` (what you were doing, the exact next step, anything half-done) and `IN-FLIGHT`, append one `JOURNAL.md` line, and run `pack`. One call.
-2. Deliver. No tidying, no extra tests, no explanations.
+Same two calls as §4.3, with only the essentials: `cp "EMERGENCY SAVE" --next "<what you were doing, the exact next step, anything half-done>" --inflight "<the half-done things>"`, then deliver. No tidying, no extra tests, no explanations.
 
 ### 4.5 The card (every checkpoint, every turn end)
 
+The script prints it ready-made. The shape is:
+
 ```
-📦 CHECKPOINT <n> · <zip filename> · debt 0/8
+📦 CHECKPOINT <n> · <zip filename> · calls 0/<limit>
 ✅ Since last: <what is now done, 1–3 lines>
 ▶ Next: <the RESUME HERE essentials, so it survives even if the download fails>
 ⚠ In-flight / unverified: <or "none">
@@ -192,9 +213,9 @@ Count in your head; print it on every card.
 
 Detect your mode at CP0 and record it in `ENVIRONMENT`.
 
-- **D1 – can hand files to the user mid-turn and keep working** (a present/attach/link tool). Deliver at every checkpoint and keep going. Save zips in the user-visible output location, not only in scratch space.
-- **D2 – files only appear at the end of your turn.** Then **a turn is a slice**: one slice per turn, end with card + zip, tell the user "reply `continue`". Never chain several slices in one turn.
-- **D3 – no files or no shell.** Send an inline **Handoff Packet** instead. It contains, as fenced blocks headed `FILE: handoff/<path>`: the full current `STATE.md`, the last ~30 lines of `JOURNAL.md`, and every `work/` file changed since the previous packet (full content; if large, spread across messages, one slice each). `PLAN.md`, `PROTOCOL.md` and inputs are not re-sent. Label it "Packet N" and say "keep all packets".
+- **D1: you can hand files to the user mid-turn and keep working, and you have a shell** (a present/attach/link tool). Deliver at every checkpoint and keep going. Save zips in the user-visible output location, not only in scratch space. The script writes there by default (`/mnt/user-data/outputs` if it exists, otherwise the folder above `handoff/`; override with `--out DIR` or the `HANDOFF_OUT` environment variable).
+- **D2: files only appear at the end of your turn.** Then **a turn is a slice**: one slice per turn. After `cp`, end the turn with card + zip and tell the user "reply `continue`". Start the next turn with `--delivered`. Never chain several slices in one turn.
+- **D3: no files or no shell.** Send an inline **Handoff Packet** at the end of every message instead, and treat a message as a slice. It contains, as fenced blocks headed `FILE: handoff/<path>`: the full current `STATE.md`, the last ~30 lines of `JOURNAL.md`, and every `work/` file changed since the previous packet (full content; if large, spread across messages, one slice each). `PLAN.md`, `PROTOCOL.md` and inputs are not re-sent. Label it "Packet N" and say "keep all packets".
 
 **Always**, in every mode, put the `RESUME HERE` text inline in the card, as insurance in case the file transfer fails.
 If the user gave you a git repository with write access, *additionally* commit WIP to a branch at each checkpoint. Never instead of the zip.
@@ -203,54 +224,57 @@ If the user gave you a git repository with write access, *additionally* commit W
 
 ## 6. Long operations, waiting, and background work
 
-Long operations are where work gets lost: a silent stretch followed by a cutoff. Rules:
+Long operations are where work gets lost: a silent stretch, a timeout that eats the output, then a cutoff.
 
-**6.1 Idle time is checkpoint time.** While anything is running or waiting, you update `STATE.md`, pack and deliver.
+**6.1 Bound every command.** Use `pack.py run`. The default timeout is 60 s and the maximum is 280 s; assume a hard cap of 300 s per call unless you observed a lower one, and record what you observe in `ENVIRONMENT`. If a command may take more than ~45 s, split it first: one test file per call, one input file per call, one batch per call. Never run a whole test directory, a whole dataset or a full build as an experiment.
 
-**6.2 Probe once at CP0** whether background work survives in your environment (start `(sleep 5; echo ok > /tmp/bg_probe) &` in one call, look for the file in the next). Record `Background jobs: works | killed | unknown` in `ENVIRONMENT`. Many sandboxes kill background processes when the call returns.
+**6.2 If a command times out,** its output is saved in `_logs/` and the script says so. Do not rerun the same command. Checkpoint if due, split the work into smaller units, and add what you learned to `ENVIRONMENT` (for example "full suite > 300 s: run one file per call").
 
-**6.3 If background or parallel work is available** (background shell, async tools, sub-agents):
+**6.3 Probe once** whether background work survives in your environment: start `(sleep 5; echo ok > /tmp/bg_probe) &` in one call and look for the file in the next. Record `Background jobs: works | killed | unknown` in `ENVIRONMENT`. Many sandboxes kill background processes when the call returns.
+
+**6.4 If background or parallel work is available** (background shell, async tools, sub-agents):
 - Start the job with logs to a file (`nohup <cmd> > work/_logs/<job>.log 2>&1 &`).
-- Put in `IN-FLIGHT`: the command, PID/handle, the expected output path, how to check it, how to restart it.
-- **Immediately** use the waiting time to checkpoint and deliver, then poll.
-- Use the time to do other independent slices.
-- Sub-agents must write results to `work/` and a `JOURNAL.md` line. You checkpoint each time one returns.
+- Write into `IN-FLIGHT`: the command, PID/handle, the expected output path, how to check it, how to restart it. Then checkpoint and deliver at once.
+- While it runs, do other independent slices or checkpoint. Polling counts as calls.
+- Sub-agents must write results to `work/` and report in a checkpoint note. You checkpoint each time one returns.
 
-**6.4 If not (or unsure): chunk it.**
-- Write-ahead: before any long or risky step, record intent and approach in `IN-FLIGHT`, pack and deliver.
-- Never run an unbounded foreground command; use `timeout`.
-- Make long jobs **resumable and incremental**: process in batches that each finish within ~1–2 minutes, write results to disk after each batch, and keep a progress file (e.g. `work/_progress.json`).
+**6.5 If not (or unsure): chunk it.**
+- Write-ahead: before any long or risky step, record intent and approach in `IN-FLIGHT`, checkpoint and deliver.
+- Make long jobs **resumable and incremental**: process in batches that each finish within ~1–2 minutes, write results to disk after each batch, and keep a progress file (`work/_progress.json`).
 - Checkpoint between batches.
+
+**6.6 Idle time is checkpoint time.** While anything is running or waiting, update `STATE.md`, checkpoint and deliver.
 
 ---
 
 ## 7. Big outputs and context hygiene
 
-- **Never write a large file in one go.** Above ~150 lines, create it in parts of ≤ ~150 lines (create, then append), recording progress in `IN-FLIGHT`. An output cap that truncates a giant single call is the most common way work vanishes.
+- **Never write a large file in one go.** Above ~150 lines, create it in parts of ≤ ~150 lines (create, then append), recording progress in `IN-FLIGHT`. An output cap that truncates a giant single call is the most common way work vanishes. The first part is a new file, so §0 rule 3 applies: checkpoint, then continue.
 - Do not paste large content into chat if it exists as a file; point to it.
 - Do not re-read big files in full. Use `grep`, `head`, `tail`, line ranges. Write what you learned into `STATE.md` instead of re-deriving it.
-- **Big inputs** (anything fetched from Google Drive, or above ~100 KB): never load them whole. Metadata first, then ranges, search or samples (§2C).
-- If context feels crowded (very long thread, truncated tool output, forgetting earlier details), or after ~5 slices: do a **planned handoff**. Checkpoint, deliver, and tell the user a fresh session with this zip will go faster.
+- Big inputs: never load them whole (§2C).
+- **Planned handoff.** After 5 checkpoints in one session, `cp` prints a notice: tell the user that a fresh session with this zip will go faster. Do the same if §4.2 point 7 happens twice.
 
 ---
 
 ## 8. What good `STATE.md` / `JOURNAL.md` look like
 
-`pack.py` creates `STATE.md` with these sections. Quality bar:
+`pack.py init` creates `STATE.md` with these sections. Quality bar:
 
-- **RESUME HERE** – ≤ 15 lines. Exact paths, commands, expected results. A cold reader can act in 60 seconds.
-- **TASK BOARD** – `[ ]` todo, `[~]` in progress, `[x]` done (only after DONE-WHEN was *run*), `[!]` blocked, `[-]` dropped.
-- **IN-FLIGHT** – every half-done thing: path, what part is done, how to finish or discard it. Flag broken things `BROKEN: <why>`. Put a `WIP` marker at the top of partial files where the format allows.
-- **DECISIONS & ASSUMPTIONS** – `D#`: what, why, rejected alternatives, reversible?. `A#`: what you assumed, how to check or undo it.
-- **VERIFIED** – what was tested, how, result, CP number. **UNVERIFIED & KNOWN ISSUES** – everything you did not test, and bugs you know about.
-- **DEAD ENDS** – what was tried and failed, and why. This saves the next LLM the most time.
-- **ENVIRONMENT & HOW TO RUN** – delivery mode, background support, Drive access (§2C), tools and versions, commands to build/run/test, limits observed (timeouts, output caps), paths. Mention anything excluded by `.packignore` or kept in `_external/` (details live in `SOURCES.md`).
-- **USER DIRECTIVES** – the user's standing instructions, verbatim, with CP number.
-- **OPEN QUESTIONS** – each with the default you assumed.
+- **RESUME HERE**: ≤ 15 lines. Exact paths, commands, expected results. A cold reader can act in 60 seconds.
+- **TASK BOARD**: `[ ]` todo, `[~]` in progress, `[x]` done (only after DONE-WHEN was *run*), `[!]` blocked, `[-]` dropped. Each line carries its call budget.
+- **IN-FLIGHT**: every half-done thing: path, what part is done, how to finish or discard it. Flag broken things `BROKEN: <why>`.
+- **BACKLOG**: work found mid-slice, one line each. Becomes later slices.
+- **DECISIONS & ASSUMPTIONS**: `D#`: what, why, rejected alternatives, reversible?. `A#`: what you assumed, how to check or undo.
+- **VERIFIED**: what was tested, how, result, CP number. **UNVERIFIED & KNOWN ISSUES**: everything you did not test, and bugs you know about.
+- **DEAD ENDS**: what was tried and failed, and why. This saves the next LLM the most time.
+- **ENVIRONMENT & HOW TO RUN**: delivery mode, background support, per-call time cap and output caps you observed, tools and versions, commands to build/run/test (one unit per call), paths. Mention anything excluded by `.packignore` or registered in `SOURCES.md`.
+- **USER DIRECTIVES**: the user's standing instructions and settings, verbatim, with CP number.
+- **OPEN QUESTIONS**: each with the default you assumed.
 
-Keep `STATE.md` short: compress resolved items into one line or move detail to `JOURNAL.md`.
+Keep `STATE.md` short: compress resolved items into one line.
 
-`JOURNAL.md` is append-only: `CP### | UTC time | who | event | key result`. Tag lines `DECISION`, `TEST`, `DEAD-END`, `USER-DIRECTIVE`, `USER-ADDED`, `RESUMED`, `OVERRUN`, `PROTOCOL-NOTE`. `pack.py` also appends an `auto` line listing changed files, so you only write the narrative.
+`JOURNAL.md` is append-only: `CP### | UTC time | who | event | key result`. `pack.py cp` writes one line per checkpoint (call count, files changed, your note). Start a note with a tag when it helps: `DECISION`, `TEST`, `DEAD-END`, `USER-DIRECTIVE`, `RESUMED`, `PROTOCOL-NOTE`.
 
 **Never put secrets (keys, tokens, passwords) in the zip, `STATE.md` or `JOURNAL.md`.** If an input contains secrets, say so in `STATE.md` without copying them.
 
@@ -258,77 +282,117 @@ Keep `STATE.md` short: compress resolved items into one line or move detail to `
 
 ## 9. Files and instructions added mid-chain
 
-- **New files** (the user forgot something, or provides more later): `python3 handoff/tools/pack.py add <files...> --note "<why>"`. They go to `inputs/added/` with provenance in `JOURNAL.md`. Never overwrite originals. If a new file supersedes an old one, say so in `STATE.md`. Then pack and deliver.
-- **New or changed instructions:** copy them verbatim into `USER DIRECTIVES` with the CP number. The newest user message wins over `PLAN.md`; record the conflict as a decision. `PLAN.md` itself stays untouched so the original ask is preserved.
+- **New files** (the user forgot something, or provides more later): `python3 handoff/tools/pack.py add <files...> --note "<why>"`. They go to `inputs/added/` with provenance in `JOURNAL.md`. Never overwrite originals. If a new file supersedes an old one, say so in `STATE.md`. Then checkpoint and deliver.
+- **New or changed instructions:** copy them verbatim into `USER DIRECTIVES` (`--add "USER DIRECTIVES=..."`) with the CP number. The newest user message wins over `PLAN.md`; record the conflict as a decision. `PLAN.md` itself stays untouched so the original ask is preserved.
 - **Unclear requirement:** do not stop. Record `A#` in `STATE.md`, continue on unblocked slices, list the question in `OPEN QUESTIONS`.
 
 ---
 
 ## 10. Finishing
 
-When the last slice is verified: set `Status: COMPLETE`; rewrite `RESUME HERE` as a **final report** (what exists, where, how to run and verify it, known limits, suggested follow-ups); pack and deliver the zip; **also present the main deliverable file(s) directly**, so the user does not have to dig through the zip.
+When the last slice is verified: set `Status: COMPLETE`; rewrite `RESUME HERE` as a **final report** (what exists, where, how to run and verify it, known limits, suggested follow-ups); checkpoint and deliver the zip; **also present the main deliverable file(s) directly**, so the user does not have to dig through the zip.
 
 ---
 
 ## 11. Anti-patterns (each of these has destroyed work before)
 
-- **The Grind:** a long silent stretch with no delivery. Debt exists to prevent this.
+- **The Grind:** a long silent stretch with no delivery. The call counter exists to prevent this.
+- **The Auto Excuse:** reading `mode: auto` as "no need to deliver until I am finished". Auto only means you do not wait for the user *after* delivering. Every checkpoint is still delivered the moment it is due.
+- **The Almost-Done:** "one more fix, then I checkpoint". The script refuses; so do you.
+- **The Self-Estimate:** judging your own cost, context or time left. You cannot see them. Count calls.
+- **The Deferred Save:** waiting for the slice to be "done". A slice that keeps finding problems never is.
+- **The Spoken Promise:** "next time I will..." is gone with the session. Write it into `STATE.md` or it does not exist.
 - **The Final Summary:** planning to document everything "at the end". There may be no end.
 - **The Sandbox Save:** saving files the user cannot reach. Not delivered = not saved.
 - **The Mega-File:** one giant tool call that gets truncated (§7).
+- **The Mega-Run:** running a whole directory, suite or dataset in one call. A timeout loses the output (§6).
 - **The Half-Edit:** leaving `work/` inconsistent at a checkpoint without flagging it in `IN-FLIGHT`.
 - **The Optimistic Tick:** marking `[x]` without running DONE-WHEN.
 - **The Question Stall:** waiting for an answer instead of assuming and logging.
 - **The Re-read:** re-reading every input each time instead of using `STATE.md`.
-- **The Whole-File Gulp:** pulling a big external file into context in one call (§2C, §7).
+- **The Whole-File Gulp:** pulling a big file into context in one call (§2C, §7).
 - **The Silent Swap:** using a similar file or invented data because the real input is missing (§2C).
-- **The Perfectionist Checkpoint:** spending 10 calls on a tidy checkpoint. It should cost 2. Emergencies cost 2 *and* are messy on purpose.
+- **The Perfectionist Checkpoint:** spending 10 calls on a tidy checkpoint. It costs 2. Emergencies cost 2 *and* are messy on purpose.
 
 ---
 
 ## 12. For the human (copy-paste)
 
 **First session** (attach `PROTOCOL.md`, `PLAN.md`, and all input files):
-> Follow the attached PROTOCOL.md exactly (start at §2A) and execute PLAN.md. The other attached files are inputs.
+> Follow the attached PROTOCOL.md exactly (start at §2A) and execute PLAN.md. The other attached files are inputs. Lines starting with `[pack]` in tool output are binding: when one says STOP, checkpoint before anything else.
 
 **Resuming in a new session** (attach the *newest* `handoff_*.zip`, i.e. the highest `cp` number; older ones can be deleted):
-> This zip is a handoff from a previous session. Unzip it, read handoff/PROTOCOL.md (start at §2B), then handoff/STATE.md, and continue from "RESUME HERE". Follow the protocol, including checkpointing.
+> This zip is a handoff from a previous session. Unzip it, read handoff/PROTOCOL.md (start at §2B), then handoff/STATE.md, and continue from "RESUME HERE". Follow the protocol, including checkpointing. Lines starting with `[pack]` in tool output are binding.
 
-**Files too big to upload (even gzipped):** do not attach them. Put them in Google Drive, make sure the Google Drive plugin is connected in that session, and name each file (or paste its share link) in `PLAN.md`. The LLM uses uploaded files first, then Drive. The zips will **not** contain these files, so when resuming in a new session, connect Drive again (or re-attach the file) there too.
+**Files too big for the zip:** the whole zip can hold at most 30 MB. If your inputs do not fit, the script leaves the biggest ones out and records them in `SOURCES.md` and `OPEN QUESTIONS`; you attach them again when you resume in a new session. To avoid that, send a smaller sample or extract and name what is missing in `PLAN.md`. The LLM continues with what it has and asks for the rest.
 
 **Added files or changes mid-way:** attach them and say "added files / new instruction", then describe it. The LLM files it under §9.
 
 **Worried it went quiet?** Stop generation and send `EMERGENCY SAVE`. That triggers §4.4.
 
-**Want fewer interruptions (or more safety)?** Put `debt_limit: 12` (or `5`) and `mode: auto` (or `stepwise`) at the top of `PLAN.md`.
+**Want to change the pace?** `mode: auto` is the default: the LLM delivers each checkpoint and keeps going. Put `mode: stepwise` at the top of `PLAN.md` to make it stop after every finished slice. Put `call_limit: 10` (fewer checkpoints) or `call_limit: 4` (more safety) there too. Neither mode skips or delays a checkpoint. Only you can change these settings; the LLM cannot.
+
+**Did it skip a checkpoint?** Look at `JOURNAL.md`: every checkpoint line records `calls=n/limit`, and a late one is marked `OVERDUE+k`.
 
 ---
 
 ## Appendix A – `tools/pack.py`
 
-Extract it with the command in §2A, step 2. Do not retype it. Commands: `init`, `pack`, `verify`, `add`, `ref` (register or check an external input, §2C). It never refuses to pack. It warns instead (placeholder `RESUME HERE`, `STATE.md` or `JOURNAL.md` not updated, missing sections), because a messy zip beats no zip.
+Extract it with the command in §2A, step 1. Do not retype it. Commands:
+
+| Command | What it does |
+|---|---|
+| `init` | Creates the folder skeleton, `STATE.md` and `JOURNAL.md`, copies the inputs (a single file over 30 MB is left out and registered in `SOURCES.md`). |
+| `run` | Runs a shell command: counted, time-limited, output saved to `_logs/`. Refuses while a checkpoint is due or a zip is undelivered. |
+| `cp` | The one-command checkpoint: updates `STATE.md`, writes the journal line, packs the zip (kept under 30 MB: the largest inputs are left out, or it fails if `work/` alone is too big), prints the card. Resets the counter and marks the zip pending. |
+| `status` | Prints the counter and the short rules. |
+| `verify` | Compares the files with the last manifest (`CLEAN` or `DIRTY`). |
+| `add` | Adds new user files to `inputs/added/` (§9). |
+| `ref` | Registers or checks a left-out input in `SOURCES.md` (§2C). |
+
+`cp` never refuses to pack. It warns instead (placeholder `RESUME HERE`, `STATE.md` not updated, missing sections), because a messy zip beats no zip. `SOURCES.md` has the columns `Name | Source | Size (bytes) | Modified/version | SHA-256 | Local copy | Note`.
 
 <!-- PACK_PY_BEGIN -->
 ```python
 #!/usr/bin/env python3
-"""tools/pack.py - helper for HANDOFF PROTOCOL (Python 3.8+, stdlib only).
+"""tools/pack.py - helper for HANDOFF PROTOCOL v2 (Python 3.8+, stdlib only).
 
   python3 handoff/tools/pack.py init --name NAME [--plan P] [--protocol P] [INPUT ...]
-  python3 handoff/tools/pack.py pack [--note TEXT] [--out DIR] [--name NAME]
+  python3 handoff/tools/pack.py run [--timeout S] [--also N] [--delivered] -- COMMAND...
+  python3 handoff/tools/pack.py cp NOTE [--next T] [--inflight T] [--done S#] [--add SECTION=TEXT]
+                                        [--also N] [--out DIR] [--name NAME]
+  python3 handoff/tools/pack.py status [--also N] [--delivered]
   python3 handoff/tools/pack.py verify
   python3 handoff/tools/pack.py add FILE_OR_DIR ... [--note TEXT]
   python3 handoff/tools/pack.py ref NAME [--src SRC] [--size N] [--modified T] [--file PATH] [--no-hash] [--check] [--note TEXT]
 """
-import argparse, datetime, fnmatch, hashlib, json, os, re, shutil, sys, zipfile
+import argparse, datetime, fnmatch, hashlib, json, os, re, shlex, shutil, signal, subprocess, sys, time, zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 META = ROOT / ".handoff_meta.json"
+CALLS = ROOT / ".handoff_calls.json"  # per-session counter, never zipped
 REQUIRED = ["PROTOCOL.md", "PLAN.md", "STATE.md", "JOURNAL.md"]
-HEADINGS = ["RESUME HERE", "TASK BOARD", "IN-FLIGHT", "DECISIONS", "VERIFIED",
+HEADINGS = ["RESUME HERE", "TASK BOARD", "IN-FLIGHT", "BACKLOG", "DECISIONS", "VERIFIED",
             "DEAD ENDS", "ENVIRONMENT", "USER DIRECTIVES", "OPEN QUESTIONS"]
-SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "_external"}
-SKIP_NAMES = {".DS_Store", "MANIFEST.md", ".handoff_meta.json"}
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "_logs"}
+SKIP_NAMES = {".DS_Store", "MANIFEST.md", ".handoff_meta.json", ".handoff_calls.json"}
+DEFAULT_LIMIT, MIN_LIMIT, MAX_LIMIT = 6, 3, 12   # calls between deliveries
+RUN_TIMEOUT, RUN_TIMEOUT_MAX = 60, 280           # seconds per `run`
+ZIP_MAX_BYTES = 30_000_000                       # hard cap for the whole zip (decimal MB: safe for MB and MiB)
+SESSION_CPS = 5                                  # checkpoints per session before suggesting a fresh one
+SHOW_HEAD, SHOW_TAIL, SHOW_WIDTH = 30, 60, 400   # output lines/chars `run` prints
+CP_CMD = 'python3 handoff/tools/pack.py cp "<what is done>" --next "<exact next step>"'
+
+RULES = """RULES (full text: PROTOCOL.md section 0)
+ 1. Every tool call counts 1. At the limit your next call is `cp`, then deliver. No "one more fix".
+ 2. A new file in work/ is due at once: `cp`, then deliver. Scratch goes in work/_tmp/.
+ 3. Only delivered work exists. After `cp` present the zip, then add --delivered to your next call.
+ 4. Slices fit the limit. Work you discover goes to BACKLOG, not into the current slice.
+ 5. One unit per call (one test file, one batch). Use `run --timeout`. Never a whole directory or dataset.
+ 6. Plans and promises in chat are lost. Write them to STATE.md.
+ 7. mode: auto (default) only means "keep going after delivering". It never delays a checkpoint.
+ You cannot see your context or time. Trust these counts, not your feeling."""
 
 STATE_TEMPLATE = """# STATE
 Checkpoint: (stamped by pack.py)
@@ -336,18 +400,22 @@ Status: NOT STARTED   (NOT STARTED | IN PROGRESS | BLOCKED | COMPLETE)
 Project: @NAME@
 Last editor: (model / tool name)
 
-> Reminder: debt >= 8 -> stop, update this file, run `python3 handoff/tools/pack.py pack`,
-> DELIVER the zip. Only delivered work exists. Keep this file TRUE as you go.
+> Reminder: every tool call counts. At the call limit (default 6), or after a new file in work/:
+> run `python3 handoff/tools/pack.py cp "<done>" --next "<next>"`, then DELIVER the zip.
+> Only delivered work exists. Keep this file TRUE as you go.
 
 ## RESUME HERE
 (Next 1-3 concrete actions: exact paths, commands, expected results. A cold reader must be able to act in 60 seconds.)
 
 ## TASK BOARD
 Legend: [ ] todo  [~] in progress  [x] done (DONE-WHEN verified)  [!] blocked  [-] dropped
-- [ ] S1 - (title) - est: (debt) - DONE WHEN: (observable check) - deps: - touches: (paths)
+- [ ] S1 - (title) - budget: (calls) - DONE WHEN: (observable check) - deps: - touches: (paths)
 
 ## IN-FLIGHT
 None.
+
+## BACKLOG (found mid-slice, not in the current slice: one line each, becomes a later slice)
+(none yet)
 
 ## DECISIONS & ASSUMPTIONS
 (D1: decision - why - rejected alternatives - reversible?   A1: assumption - how to check/undo)
@@ -363,8 +431,8 @@ None.
 
 ## ENVIRONMENT & HOW TO RUN
 Delivery mode: (D1 | D2 | D3)    Background jobs: (works | killed | unknown)
-Drive access: (not needed | none | whole-text-only | ranges/search | download)
-Tools / versions / commands to build, run, test / limits seen (timeouts, output caps):
+Per-call time cap: (seconds; assume 300 until observed)    Output cap seen: (unknown)
+Tools / versions / commands to build, run, test (one unit per call):
 
 ## USER DIRECTIVES (verbatim standing instructions, with CP number)
 (none yet)
@@ -375,12 +443,12 @@ Tools / versions / commands to build, run, test / limits seen (timeouts, output 
 
 JOURNAL_HEADER = """# JOURNAL (append-only: never edit or delete past lines)
 # Format: CP### | UTC time | who/what | event | key result
-# Use tags where useful: DECISION, TEST, DEAD-END, USER-DIRECTIVE, USER-ADDED, RESUMED, OVERRUN, PROTOCOL-NOTE
+# `pack.py cp` writes one line per checkpoint. Tags where useful: DECISION, TEST, DEAD-END, USER-DIRECTIVE, USER-ADDED, RESUMED, PROTOCOL-NOTE
 """
 
-SOURCES_HEADER = """# SOURCES (external inputs: referenced, NOT zipped. Edit only with `pack.py ref`.)
-# 'Local copy' is a path in the session that fetched it; it will not exist after a handoff.
-# Re-acquire in this order: uploaded, then Google Drive, then ask the user (PROTOCOL.md section 2C).
+SOURCES_HEADER = """# SOURCES (inputs left out of the zip by the 30 MB cap: referenced, NOT zipped. Edit only with `pack.py ref`.)
+# 'Local copy' is a path in the session that registered it; it will not exist after a handoff.
+# When resuming, ask the user to attach the file again, then verify: pack.py ref NAME --file PATH --check
 
 | Name | Source | Size (bytes) | Modified/version | SHA-256 | Local copy | Note |
 |---|---|---|---|---|---|---|
@@ -414,8 +482,73 @@ def save_meta(m):
     META.write_text(json.dumps(m, indent=1, sort_keys=True) + "\n")
 
 
+def load_calls():
+    try:
+        c = json.loads(CALLS.read_text())
+    except Exception:
+        c = {}
+    for k, v in (("calls", 0), ("pending", ""), ("session_cps", 0), ("runs", 0)):
+        c.setdefault(k, v)
+    return c
+
+
+def save_calls(c):
+    CALLS.write_text(json.dumps(c, indent=1, sort_keys=True) + "\n")
+
+
 def clean_name(s):
     return re.sub(r"[^A-Za-z0-9_-]+", "-", s or "").strip("-") or "project"
+
+
+def call_limit():
+    """call_limit: N from STATE.md (USER DIRECTIVES) or the top of PLAN.md; clamped. Only the user changes it."""
+    pat = re.compile(r"(?im)^\W*call_limit\s*[:=]\s*(\d+)")
+    n = None
+    try:
+        hits = pat.findall((ROOT / "STATE.md").read_text(errors="replace"))
+        if hits:
+            n = int(hits[-1])
+    except OSError:
+        pass
+    if n is None:
+        try:
+            head = "\n".join((ROOT / "PLAN.md").read_text(errors="replace").splitlines()[:40])
+            hits = pat.findall(head)
+            if hits:
+                n = int(hits[-1])
+        except OSError:
+            pass
+    return max(MIN_LIMIT, min(MAX_LIMIT, n if n is not None else DEFAULT_LIMIT))
+
+
+def run_mode():
+    """mode: auto | stepwise from STATE.md (USER DIRECTIVES) or the top of PLAN.md. Default: auto."""
+    pat = re.compile(r"(?im)^\W*mode\s*[:=]\s*(auto|stepwise)\b")
+    found = None
+    try:
+        hits = pat.findall((ROOT / "STATE.md").read_text(errors="replace"))
+        if hits:
+            found = hits[-1]
+    except OSError:
+        pass
+    if found is None:
+        try:
+            head = "\n".join((ROOT / "PLAN.md").read_text(errors="replace").splitlines()[:40])
+            hits = pat.findall(head)
+            if hits:
+                found = hits[-1]
+        except OSError:
+            pass
+    return (found or "auto").lower()
+
+
+def mode_line():
+    if run_mode() == "stepwise":
+        return ("[pack] mode: stepwise. After delivering: if a slice just finished, STOP and wait for the user to say "
+                "continue; otherwise carry on. Checkpoint rules are unchanged.")
+    return ("[pack] mode: auto. After delivering, carry straight on with the next step; do not wait for the user. "
+            "This does not delay anything: the next checkpoint is due at the call limit or at the next new file in work/. "
+            "(Delivery mode D2/D3: end your turn anyway.)")
 
 
 def packignore():
@@ -425,22 +558,34 @@ def packignore():
     return [l.strip() for l in f.read_text().splitlines() if l.strip() and not l.startswith("#")]
 
 
-def collect():
-    pats, found = packignore(), {}
+def walk():
+    pats = packignore()
     for dp, dns, fns in os.walk(ROOT):
         dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
-        for fn in fns:
+        for fn in sorted(fns):
             if fn in SKIP_NAMES or fn.endswith(".pyc") or (fn.startswith("handoff_") and fn.endswith(".zip")):
                 continue
-            p = Path(dp) / fn
-            rel = p.relative_to(ROOT).as_posix()
+            rel = (Path(dp) / fn).relative_to(ROOT).as_posix()
             if any(fnmatch.fnmatch(rel, pat) for pat in pats):
                 continue
-            try:
-                found[rel] = sha(p)
-            except OSError as e:
-                print(f"  warning: cannot read {rel}: {e}")
+            yield rel
+
+
+def collect():
+    found = {}
+    for rel in walk():
+        try:
+            found[rel] = sha(ROOT / rel)
+        except OSError as e:
+            print(f"  warning: cannot read {rel}: {e}")
     return dict(sorted(found.items()))
+
+
+def new_work_files():
+    """Files in work/ not yet in the last checkpoint. Anything under a path part starting with '_' is scratch."""
+    old = load_meta().get("files", {})
+    return [r for r in walk() if r.startswith("work/") and r not in old
+            and not any(part.startswith("_") for part in r.split("/")[1:])]
 
 
 def diff(old, new):
@@ -465,6 +610,46 @@ def origin(rel):
 def section(text, name):
     m = re.search(r"^##\s+" + re.escape(name) + r"[^\n]*\n(.*?)(?=^##\s|\Z)", text, re.S | re.M)
     return m.group(1).strip() if m else None
+
+
+def _sec_re(name):
+    return re.compile(r"^(##[ \t]+" + re.escape(name) + r"[^\n]*\n)(.*?)(?=^##[ \t]|\Z)", re.S | re.M | re.I)
+
+
+def is_placeholder(line):
+    return line.strip().lower().startswith(("(none", "none.", "(d1:", "(next 1-3", "- [ ] s1 - (title)",
+                                            "delivery mode: (", "per-call time cap: (", "tools / versions"))
+
+
+def set_section(txt, name, body):
+    m = _sec_re(name).search(txt)
+    if not m:
+        return txt.rstrip("\n") + f"\n\n## {name}\n{body.strip()}\n"
+    return txt[:m.start(2)] + body.strip() + "\n\n" + txt[m.end(2):]
+
+
+def add_line(txt, name, line):
+    m = _sec_re(name).search(txt)
+    if not m:
+        return txt, False
+    keep = [l for l in m.group(2).splitlines() if l.strip() and not is_placeholder(l)]
+    keep.append(line if line.startswith(("- ", "* ")) else "- " + line)
+    return txt[:m.start(2)] + "\n".join(keep) + "\n\n" + txt[m.end(2):], True
+
+
+def tick(txt, sid):
+    pat = re.compile(r"(?m)^(\s*- )\[[ ~!]\](\s+" + re.escape(sid) + r"\s+-)")
+    new, n = pat.subn(r"\1[x]\2", txt, count=1)
+    return new, n > 0
+
+
+def brief(txt, name, n, empty):
+    body = section(txt, name) or ""
+    lines = [l.strip() for l in body.splitlines() if l.strip() and not is_placeholder(l)]
+    if not lines:
+        return empty
+    s = "\n   ".join(lines[:n])
+    return s + (f"\n   ... (+{len(lines) - n} more lines in STATE.md)" if len(lines) > n else "")
 
 
 def journal(line, cp=None):
@@ -494,7 +679,7 @@ def copy_in(src, destdir):
     return tgt
 
 
-def lint(old, files, added, changed, removed):
+def lint(old, files):
     w = [f"MISSING required file: {r}" for r in REQUIRED if not (ROOT / r).exists()]
     st = ROOT / "STATE.md"
     if st.exists():
@@ -504,15 +689,9 @@ def lint(old, files, added, changed, removed):
                 w.append(f"STATE.md has no section '## {h}'")
         rh = section(t, "RESUME HERE")
         if rh is not None and (not rh or rh.startswith("(Next 1-3")):
-            w.append("STATE.md 'RESUME HERE' is empty/placeholder - the next LLM would not know what to do")
+            w.append("STATE.md 'RESUME HERE' is empty/placeholder - the next LLM would not know what to do (use --next)")
         if old and old.get("STATE.md") == files.get("STATE.md"):
-            w.append("STATE.md unchanged since last checkpoint - update done/next/decisions/tests")
-    ext = ROOT / "_external"
-    if ext.is_dir() and any(ext.iterdir()) and not (ROOT / "SOURCES.md").exists():
-        w.append("_external/ has files (never zipped) but SOURCES.md does not exist - run 'pack.py ref' so the next LLM can re-fetch them")
-    touched = [c for c in added + changed + removed if c.startswith(("work/", "inputs/"))]
-    if touched and old and old.get("JOURNAL.md") == files.get("JOURNAL.md"):
-        w.append("work/inputs changed but JOURNAL.md has no new entry")
+            w.append("STATE.md unchanged since last checkpoint - use --next / --done / --add so it stays true")
     return w
 
 
@@ -534,6 +713,80 @@ def out_dir(arg):
     return ud if ud.is_dir() else ROOT.parent
 
 
+def footer():
+    """The lines printed after every counted call. This is the part you read at every step."""
+    c, lim, newf = load_calls(), call_limit(), new_work_files()
+    n, cp = c["calls"], load_meta().get("cp", -1)
+    where = f"CP{cp:03d}" if cp >= 0 else "no checkpoint yet"
+    out = []
+    if c["pending"]:
+        out.append(f"[pack] UNDELIVERED: {c['pending']}\n"
+                   f"[pack] Deliver it now (D1: present/attach it. D2/D3: end your turn with card + zip). "
+                   f"Then put --delivered on your next call.")
+    if n >= lim or newf:
+        why = (f"{n}/{lim} calls since last delivery" if n >= lim
+               else "new file(s) in work/: " + ", ".join(newf[:3]) + (" ..." if len(newf) > 3 else ""))
+        tag = "CHECKPOINT OVERDUE" if n > lim else "CHECKPOINT DUE"
+        out.append(f"[pack] STOP - {tag} ({why}).\n"
+                   f"[pack] Your next call must be:  {CP_CMD}\n"
+                   f"[pack] Then deliver the zip. `run` refuses until you do. No \"one more fix\".")
+    elif n == lim - 1:
+        out.append(f"[pack] {n}/{lim} calls since last delivery ({where}). ONE more call, then checkpoint.")
+    else:
+        out.append(f"[pack] {n}/{lim} calls since last delivery ({where}).")
+    return out
+
+
+def apply_flags(c, a):
+    if getattr(a, "delivered", False):
+        c["pending"] = ""
+    c["calls"] += max(0, getattr(a, "also", 0) or 0)
+    save_calls(c)
+
+
+def show_output(log):
+    text = Path(log).read_bytes().decode("utf-8", "replace")
+    lines = [(l if len(l) <= SHOW_WIDTH else l[:SHOW_WIDTH] + f" ...[+{len(l) - SHOW_WIDTH} chars]")
+             for l in text.splitlines()]
+    if len(lines) > SHOW_HEAD + SHOW_TAIL:
+        lines = (lines[:SHOW_HEAD] + [f"... {len(lines) - SHOW_HEAD - SHOW_TAIL} lines omitted (full output in {log}) ..."]
+                 + lines[-SHOW_TAIL:])
+    if lines:
+        print("\n".join(lines))
+
+
+def ignore_path(rel):
+    """Add one path to .packignore (glob characters escaped) so it is never zipped."""
+    pi = ROOT / ".packignore"
+    prev = pi.read_text(errors="replace") if pi.exists() else ""
+    with open(pi, "a", encoding="utf-8") as f:
+        f.write(("" if not prev or prev.endswith("\n") else "\n") + re.sub(r"([*?\[])", r"[\1]", rel) + "\n")
+
+
+def exclude_input(rel, cp):
+    """Leave one input file out of the zip (it stays on disk) and record how to get it back."""
+    p = ROOT / rel
+    size, name = p.stat().st_size, rel[len("inputs/"):]
+    ignore_path(rel)
+    write_ref(name, f"user-upload: {name}", size, None, sha(p) if size <= 2_000_000_000 else None, str(p.resolve()),
+              "left out of the zip (30 MB limit); user attaches it again on resume", cp)
+    st = ROOT / "STATE.md"
+    if st.exists():
+        txt, _ = add_line(st.read_text(errors="replace"), "OPEN QUESTIONS",
+                          f"{name} ({size / 1e6:.1f} MB) is not in the zip (30 MB limit): ask the user to attach it "
+                          f"again on resume and put it back at {rel} (see SOURCES.md)")
+        st.write_text(txt)
+    return name, size
+
+
+def write_zip(zpath, files):
+    """Write the zip; return {rel: compressed bytes} so the biggest input can be dropped if it is too large."""
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for rel in list(files) + ["MANIFEST.md", ".handoff_meta.json"]:
+            z.write(ROOT / rel, "handoff/" + rel)
+        return {i.filename[len("handoff/"):]: i.compress_size for i in z.infolist()}
+
+
 def cmd_init(a):
     for d in ("inputs", "work", "tools"):
         (ROOT / d).mkdir(exist_ok=True)
@@ -549,29 +802,130 @@ def cmd_init(a):
         (ROOT / "STATE.md").write_text(STATE_TEMPLATE.replace("@NAME@", meta["name"]))
     if not (ROOT / "JOURNAL.md").exists():
         (ROOT / "JOURNAL.md").write_text(JOURNAL_HEADER)
-    copied = []
+    copied, referenced = [], []
     for f in a.inputs:
+        p = Path(f)
+        if p.is_file() and p.stat().st_size > ZIP_MAX_BYTES:
+            size = p.stat().st_size
+            ignore_path("inputs/" + p.name)
+            write_ref(p.name, f"user-upload: {p.name}", size, None, sha(p) if size <= 2_000_000_000 else None,
+                      str(p.resolve()), "over 30 MB: not zipped; user attaches it again on resume")
+            referenced.append(p.name)
+            continue
         t = copy_in(f, ROOT / "inputs")
         if t:
             copied.append(f"{t.relative_to(ROOT).as_posix()} (from {f})")
-    journal("init | inputs: " + ("; ".join(copied) or "none"))
-    print(f"INIT ok  root={ROOT}  name={meta['name']}  inputs copied: {len(copied)}")
+    if referenced:
+        st = ROOT / "STATE.md"
+        txt = st.read_text(errors="replace")
+        for nm in referenced:
+            txt, _ = add_line(txt, "OPEN QUESTIONS",
+                              f"{nm} is over 30 MB and not in the zip: ask the user to attach it again on resume "
+                              f"and put it back at inputs/{nm} (see SOURCES.md)")
+        st.write_text(txt)
+    journal("init | inputs: " + ("; ".join(copied) or "none")
+            + (" | referenced, not zipped: " + ", ".join(referenced) if referenced else ""))
+    save_calls({"calls": 0, "pending": "", "session_cps": 0, "runs": 0})
+    print(f"INIT ok  root={ROOT}  name={meta['name']}  inputs copied: {len(copied)}  referenced (large): {len(referenced)}")
     for r in ("PROTOCOL.md", "PLAN.md"):
         if not (ROOT / r).exists():
-            print(f"  !! {r} is missing from {ROOT} - copy it in before packing")
-    print("NEXT: fill STATE.md minimally (Status, RESUME HERE, ENVIRONMENT), then run: pack")
+            print(f"  !! {r} is missing from {ROOT} - copy it in before the first cp")
+    print(RULES)
+    print(f"NEXT: {CP_CMD}  -> then deliver the zip (this is CP0).")
 
 
-def cmd_pack(a):
+def cmd_run(a):
+    c, lim = load_calls(), call_limit()
+    apply_flags(c, a)
+    c = load_calls()
+    argv = list(a.command)
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        print("usage: pack.py run [--timeout S] [--also N] [--delivered] -- COMMAND...")
+        return 2
+    if c["pending"] or c["calls"] >= lim or new_work_files():
+        print("[pack] REFUSED: nothing was run and nothing was counted.")
+        print("\n".join(footer()))
+        return 3
+    t = max(1, min(RUN_TIMEOUT_MAX, a.timeout or RUN_TIMEOUT))
+    cmd = argv[0] if len(argv) == 1 else " ".join(shlex.quote(x) for x in argv)
+    c["runs"] += 1
+    c["calls"] += 1
+    save_calls(c)  # count before running, so a crash or cutoff still counts
+    (ROOT / "_logs").mkdir(exist_ok=True)
+    log = ROOT / "_logs" / f"run_{c['runs']:04d}.log"
+    shell = shutil.which("bash") or "/bin/sh"
+    t0, timed_out = time.time(), False
+    with open(log, "wb") as lf:
+        p = subprocess.Popen(cmd, shell=True, executable=shell, stdout=lf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        try:
+            rc = p.wait(timeout=t)
+        except subprocess.TimeoutExpired:
+            timed_out, rc = True, 124
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except Exception:
+                p.kill()
+            p.wait()
+    show_output(log)
+    status = f"exit {rc}" + (f" - TIMED OUT after {t}s, command killed, partial output saved" if timed_out else "")
+    print(f"[pack] {status} - {time.time() - t0:.1f}s - full output: {log.relative_to(ROOT)}")
+    if timed_out:
+        print("[pack] Do not rerun the same command. Split it into smaller units (one file / one batch per call) "
+              "and use --timeout.")
+    print("\n".join(footer()))
+    return rc
+
+
+def cmd_status(a):
+    c = load_calls()
+    apply_flags(c, a)
+    print("\n".join(footer()))
+    print(mode_line())
+    print(RULES)
+    cp = load_meta().get("cp", -1)
+    if cp >= 0:
+        added, changed, removed = diff(load_meta().get("files", {}), collect())
+        print(f"since CP{cp:03d}: +{len(added)} ~{len(changed)} -{len(removed)} files")
+    return 0
+
+
+def cmd_cp(a):
+    c, lim = load_calls(), call_limit()
+    c["calls"] += max(0, a.also or 0)
+    problems = []
+    st = ROOT / "STATE.md"
+    if st.exists():
+        txt = st.read_text(errors="replace")
+        if a.next:
+            txt = set_section(txt, "RESUME HERE", a.next)
+        if a.inflight is not None:
+            body = a.inflight.strip()
+            txt = set_section(txt, "IN-FLIGHT", "None." if body.lower() in ("", "none", "none.") else body)
+        for sid in a.done or []:
+            txt, ok = tick(txt, sid)
+            if not ok:
+                problems.append(f"--done {sid}: no task line '- [ ] {sid} - ...' found in TASK BOARD")
+        for item in a.add or []:
+            sec, sep, body = item.partition("=")
+            if not sep or not body.strip():
+                problems.append(f"--add needs SECTION=TEXT, got: {item}")
+                continue
+            txt, ok = add_line(txt, sec.strip(), body.strip())
+            if not ok:
+                problems.append(f"--add: STATE.md has no section '## {sec.strip()}'")
+        st.write_text(txt)
+
     meta = load_meta()
     old = meta.get("files", {})
     files = collect()
     added, changed, removed = diff(old, files)
-    warns = lint(old, files, added, changed, removed)
+    warns = problems + lint(old, files)
     cp, t = meta.get("cp", -1) + 1, ts()
     name = clean_name(a.name or meta.get("name"))
 
-    st = ROOT / "STATE.md"
     if st.exists():
         txt, line = st.read_text(errors="replace"), f"Checkpoint: {cp:03d} ({t})"
         if re.search(r"^Checkpoint:.*$", txt, re.M):
@@ -580,37 +934,71 @@ def cmd_pack(a):
             txt = line + "\n" + txt
         st.write_text(txt)
 
+    over = c["calls"] - lim
     shown = [x for x in added + changed + removed if x not in ("STATE.md", "JOURNAL.md")]
-    auto = f"auto | +{len(added)} ~{len(changed)} -{len(removed)}"
+    auto = f"auto | calls={c['calls']}/{lim}" + (f" OVERDUE+{over}" if over > 0 else "")
+    auto += f" | +{len(added)} ~{len(changed)} -{len(removed)}"
     if shown:
         auto += " | " + ", ".join(shown[:8]) + (f" (+{len(shown) - 8} more)" if len(shown) > 8 else "")
-    if a.note:
-        auto += " | note: " + a.note
-    journal(auto, cp)
-
-    files = collect()
-    write_manifest(files, cp, t)
-    save_meta({"cp": cp, "name": name, "time": t, "files": files})
+    journal(auto + " | note: " + a.note, cp)
 
     od = out_dir(a.out)
     od.mkdir(parents=True, exist_ok=True)
     zpath = od / f"handoff_{name}_cp{cp:03d}_{utcnow():%Y%m%dT%H%M%SZ}.zip"
-    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        for rel in list(files) + ["MANIFEST.md", ".handoff_meta.json"]:
-            z.write(ROOT / rel, "handoff/" + rel)
+    left_out = []
+    while True:
+        files = collect()
+        write_manifest(files, cp, t)
+        save_meta({"cp": cp, "name": name, "time": t, "files": files})
+        sizes = write_zip(zpath, files)
+        if zpath.stat().st_size <= ZIP_MAX_BYTES:
+            break
+        cand = [r for r in sizes if r.startswith("inputs/")]
+        rest = sum(v for r, v in sizes.items() if not r.startswith("inputs/"))
+        if not cand or rest > ZIP_MAX_BYTES - 200_000:  # dropping inputs cannot be enough: change nothing
+            mb = zpath.stat().st_size / 1e6
+            zpath.unlink()
+            save_meta(meta)
+            save_calls(c)
+            print(f"FAILED  zip would be {mb:.1f} MB, over the {ZIP_MAX_BYTES // 1_000_000} MB limit, and dropping inputs "
+                  f"cannot fix it. No zip was made and nothing was left out; the counter was not reset.")
+            print("  Fix: add big regenerable files in work/ to handoff/.packignore (and say in STATE.md how to regenerate "
+                  "them), or deliver them directly as separate files. Then run cp again.")
+            return 1
+        left_out.append(exclude_input(max(cand, key=lambda r: sizes[r]), cp))
     mb = zpath.stat().st_size / 1e6
-    print(f"PACKED  CP{cp:03d}  {zpath}  ({mb:.1f} MB)")
-    print(f"  changed since last checkpoint: +{len(added)} ~{len(changed)} -{len(removed)}")
-    if mb > 50:
-        print("  warning: zip > 50 MB - add big regenerable files to handoff/.packignore")
+
+    c["calls"], c["pending"] = 0, str(zpath)
+    c["session_cps"] = c.get("session_cps", 0) + 1
+    save_calls(c)
+
+    print(f"PACKED  CP{cp:03d}  {zpath}  ({mb:.1f} MB)  changed: +{len(added)} ~{len(changed)} -{len(removed)}")
+    if over > 0:
+        print(f"  note: this checkpoint was {over} call(s) overdue (recorded in JOURNAL.md). Do not let it happen again.")
+    for nm, sz in left_out:
+        print(f"  note: {nm} ({sz / 1e6:.1f} MB) was left out of the zip to stay under 30 MB. It is in SOURCES.md and "
+              f"OPEN QUESTIONS: tell the user on the card.")
+    if mb > 0.8 * ZIP_MAX_BYTES / 1e6:
+        print(f"  warning: zip is {mb:.1f} MB (limit 30 MB). Put regenerable files in handoff/.packignore now.")
     if warns:
-        print("  WARNINGS (fix them, then pack again - the zip above is still valid):")
+        print("  WARNINGS (fix them at the next checkpoint; the zip above is still valid):")
         for w in warns:
             print("   -", w)
-    else:
-        print("  warnings: none")
-    print("NEXT: DELIVER this zip to the user NOW (present / attach / link), then show the checkpoint card. "
-          "Debt resets only after delivery.")
+    final = st.read_text(errors="replace") if st.exists() else ""
+    print("\nDELIVER NOW: " + str(zpath))
+    print("Then paste this card into your reply (fix any line that is wrong):\n")
+    print(f"📦 CHECKPOINT {cp} · {zpath.name} · calls 0/{lim}")
+    print(f"✅ Since last: {a.note}")
+    print(f"▶ Next: {brief(final, 'RESUME HERE', 8, '(RESUME HERE is empty: fix STATE.md)')}")
+    fl = brief(final, "IN-FLIGHT", 4, "none")
+    print(f"⚠ In-flight / unverified: {'none' if fl.lower().startswith('none') else fl}")
+    print(f"❓ Need from you: {brief(final, 'OPEN QUESTIONS', 3, 'none')}")
+    print("↪ If I stop now: give this zip to any LLM with the resume prompt (PROTOCOL.md §12).")
+    if c["session_cps"] >= SESSION_CPS:
+        print(f"\n[pack] {c['session_cps']} checkpoints in this session: tell the user a fresh session with this zip "
+              f"will go faster (planned handoff, PROTOCOL.md §7).")
+    print("\n" + "\n".join(footer()))
+    print(mode_line())
 
 
 def cmd_verify(a):
@@ -640,21 +1028,38 @@ def cmd_add(a):
             got.append(f"{t.relative_to(ROOT).as_posix()} (from {f})")
     note = f" | note: {a.note}" if a.note else ""
     journal("USER-ADDED | " + ("; ".join(got) or "nothing copied") + note)
-    print(f"ADDED {len(got)} item(s) to inputs/added/. NEXT: mention them in STATE.md if they change the plan, then pack + deliver.")
+    print(f"ADDED {len(got)} item(s) to inputs/added/. NEXT: mention them in STATE.md if they change the plan, then cp + deliver.")
 
 
 def cell(s):
     return str(s if s not in (None, "") else "-").replace("|", "/").replace("\n", " ")
 
 
-def cmd_ref(a):
-    sp, rows = ROOT / "SOURCES.md", {}
+def read_refs():
+    rows, sp = {}, ROOT / "SOURCES.md"
     if sp.exists():
         for l in sp.read_text(errors="replace").splitlines():
             c = [x.strip() for x in l.strip().strip("|").split("|")]
             if l.startswith("| ") and len(c) == 7 and c[0] not in ("Name", "---"):
                 rows[c[0]] = c
-    old = rows.get(a.name)
+    return rows
+
+
+def write_ref(name, src, size, modified, digest, local, note, cp=None):
+    rows = read_refs()
+    old = rows.get(name)
+
+    def pick(v, i):
+        return v if v not in (None, "") else (old[i] if old else "-")
+    row = [name, pick(src, 1), pick(size, 2), pick(modified, 3), pick(digest, 4), pick(local, 5), pick(note, 6)]
+    rows[name] = [cell(x) for x in row]
+    (ROOT / "SOURCES.md").write_text(SOURCES_HEADER + "".join("| " + " | ".join(r) + " |\n" for r in rows.values()))
+    journal(f"LEFT-OUT-INPUT | {name} | src={rows[name][1]} | size={rows[name][2]}", cp)
+    return rows[name]
+
+
+def cmd_ref(a):
+    old = read_refs().get(a.name)
     size, digest, local = a.size, None, None
     if a.file:
         p = Path(a.file)
@@ -663,13 +1068,7 @@ def cmd_ref(a):
             return 1
         size = p.stat().st_size
         digest = None if a.no_hash else sha(p)
-        rp = p.resolve()
-        try:
-            local = rp.relative_to(ROOT).as_posix()
-            if not local.startswith("_external/"):
-                print(f"  warning: {local} is inside the zip; big files belong in _external/ (never zipped)")
-        except ValueError:
-            local = str(rp)
+        local = str(p.resolve())
     if a.check:
         if not old or size is None:
             print("  !! --check needs an existing SOURCES.md row for NAME and --file PATH")
@@ -681,15 +1080,9 @@ def cmd_ref(a):
             print("  (no hash to compare: judged by size only)")
         print(f"{'MATCH' if ok else 'DIFFERS'}: {a.name} vs recorded size={old[2]} sha256={old[4][:12]}")
         return 0 if ok else 1
-
-    def pick(v, i):
-        return v if v not in (None, "") else (old[i] if old else "-")
-    row = [a.name, pick(a.src, 1), pick(size, 2), pick(a.modified, 3), pick(digest, 4), pick(local, 5), pick(a.note, 6)]
-    rows[a.name] = [cell(x) for x in row]
-    sp.write_text(SOURCES_HEADER + "".join("| " + " | ".join(r) + " |\n" for r in rows.values()))
-    journal(f"EXTERNAL | {a.name} | src={rows[a.name][1]} | size={rows[a.name][2]}")
-    print(f"REF ok  {a.name}  src={rows[a.name][1]}  size={rows[a.name][2]}  sha256={rows[a.name][4][:12]}")
-    print("NEXT: pack + deliver (write-ahead), then read the source in slices (PROTOCOL.md section 2C).")
+    r = write_ref(a.name, a.src, size, a.modified, digest, local, a.note)
+    print(f"REF ok  {a.name}  src={r[1]}  size={r[2]}  sha256={r[4][:12]}")
+    print("NEXT: cp + deliver, then read the input in slices (PROTOCOL.md section 2C).")
 
 
 def main():
@@ -698,8 +1091,16 @@ def main():
     p = sub.add_parser("init")
     p.add_argument("--name"); p.add_argument("--plan"); p.add_argument("--protocol")
     p.add_argument("inputs", nargs="*")
-    p = sub.add_parser("pack")
-    p.add_argument("--name"); p.add_argument("--out"); p.add_argument("--note")
+    p = sub.add_parser("run")
+    p.add_argument("--timeout", type=int); p.add_argument("--also", type=int, default=0)
+    p.add_argument("--delivered", action="store_true")
+    p.add_argument("command", nargs=argparse.REMAINDER)
+    p = sub.add_parser("cp")
+    p.add_argument("note"); p.add_argument("--next"); p.add_argument("--inflight")
+    p.add_argument("--done", action="append"); p.add_argument("--add", action="append")
+    p.add_argument("--also", type=int, default=0); p.add_argument("--out"); p.add_argument("--name")
+    p = sub.add_parser("status")
+    p.add_argument("--also", type=int, default=0); p.add_argument("--delivered", action="store_true")
     sub.add_parser("verify")
     p = sub.add_parser("add")
     p.add_argument("files", nargs="+"); p.add_argument("--note")
@@ -708,7 +1109,9 @@ def main():
     p.add_argument("--modified"); p.add_argument("--note")
     p.add_argument("--no-hash", action="store_true"); p.add_argument("--check", action="store_true")
     a = ap.parse_args()
-    sys.exit({"init": cmd_init, "pack": cmd_pack, "verify": cmd_verify, "add": cmd_add, "ref": cmd_ref}[a.cmd](a) or 0)
+    cmds = {"init": cmd_init, "run": cmd_run, "cp": cmd_cp, "status": cmd_status,
+            "verify": cmd_verify, "add": cmd_add, "ref": cmd_ref}
+    sys.exit(cmds[a.cmd](a) or 0)
 
 
 if __name__ == "__main__":
